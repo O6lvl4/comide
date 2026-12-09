@@ -10,3 +10,22 @@ almai = { git = "https://github.com/almide-ai/almai", tag = "v0.6.0" }
 # from an owner the root manifest trusts.
 [trust]
 owners = ["github.com/almide-ai"]
+
+[permissions]
+allow = ["FS.write", "Net.fetch", "IO.stdout", "IO.stderr", "Env.read", "Time", "FS.read", "IO.stdin", "Env.write", "Proc", "Abort"]
+env = ["TMPDIR", "XDG_CONFIG_HOME", "HOME", "COMIDE_INSTRUCTIONS", "COMIDE_SOLVE_INSTRUCTIONS", "ALMIDE_HTTP_TIMEOUT_SECS", "COMIDE_SKILLS", "COMIDE_IMAGE_MODEL", "COMIDE_CHECKPOINTS", "TERM", "NO_COLOR", "COLUMNS", "COMIDE_PASTE_IMAGE", "COMIDE_SUMMARY_MODEL", "COMIDE_COMPACT_TOKENS", "COMIDE_COST_FILE", "COMIDE_FAKE", "NAUTRA", "COMIDE_SHELL", "COMIDE_HOME", "COMIDE_CONFINED_TOOLS", "COMIDE_CONFINED_NET", "COMIDE_CONFINED_READS", "COMIDE_SETTINGS", "COMIDE_SEARXNG_URL", "COMIDE_SOLVE_MODEL", "COMIDE_SOLVE_STRONG_MODEL", "COMIDE_SOLVE_TIMEOUT_S", "COMIDE_DEPTH", "COMIDE_BIN", "COMIDE_EXPLORE_MODEL", "COMIDE_NOTIFY", "COMIDE_GOLEMIDE", "COMIDE_RUNNER", "COMIDE_LOOP", "COMIDE_CONFINED", "COMIDE_REASONING_BACK", "COMIDE_MAX_TOKENS", "COMIDE_LOG_DIR", "ROOT", "HOST_ROOT"]
+# comide is a coding agent: the files it reads and writes, the urls it fetches and the
+# programs it runs (a tool's command, COMIDE_RUNNER, golemide) are the ones the person
+# and the model name when it runs, so those places are every place.
+fs = ["*"]
+net = ["*"]
+proc = ["*"]
+
+[permissions.of.almai]
+allow = ["Env.read", "FS.read", "FS.write", "Net.fetch", "Proc", "Time"]
+# almai reads NAME_API_KEY / NAME_BASE_URL for whichever provider the model names,
+# posts to that provider's url, and keeps each request's files in temp files.
+fs = ["*"]
+net = ["*"]
+env = ["*"]
+proc = ["sh", "kill"]

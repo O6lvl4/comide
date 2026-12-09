@@ -1,3 +1,4 @@
 # almide.lock — auto-generated, do not edit
 
-almai = { git = "https://github.com/almide-ai/almai", ref = "v0.6.0", commit = "16c3a31b6b8fe8ccae8d11dba7e6e9c69b7bd526" }
+almai = { git = "https://github.com/almide-ai/almai", ref = "v0.6.0", commit = "16c3a31b6b8fe8ccae8d11dba7e6e9c69b7bd526", sum = "h1:B21z7a5tG+l3J/bBc3BxGzNYA2Vs15qQuLYOEFJRpxU=" }
+llm = { git = "https://github.com/almide/llm", ref = "v0.2.0", commit = "ab954ce867f3940224a49ac081d343ba401b4846", sum = "h1:6Bgj+O5zN+dKOIXsrcJb3MkE8yUcRkvw9aNezSBbrrs=" }
