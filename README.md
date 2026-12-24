@@ -1,5 +1,8 @@
 <p align="center">
-  <img src="docs/images/banner.jpg" alt="comide — A coding agent in the terminal. A small low-poly artisan of black stone with glowing amber seams, a tool belt and a tiny golem on its shoulder, writing in the air with a glowing stylus.">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/comide-cover-dark.png">
+    <img src="docs/images/comide-cover.png" alt="comide — A coding agent in the terminal." width="720">
+  </picture>
 </p>
 
 <p align="center">A coding agent in the terminal, in the line of Claude Code, Codex and Aider,<br>that hands its code changes to golemide.</p>
