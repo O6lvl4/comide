@@ -426,6 +426,68 @@ same "the answer said before the tidying is shown, and then the last word" "Two 
 2. the second
 Tidied up. Two things found." "$(cat "$tmp/td.out")"
 
+say "== what a run does, told to a program (--events)"
+# Every line of stdout is an event, in the order things happened; a command that was not
+# run says so; a run that did not end on an answer says why; and both loops tell it.
+rm -rf "$tmp/fake" "$tmp/ev" "$tmp/home"; mkdir -p "$tmp/fake" "$tmp/ev" "$tmp/home"
+python3 - "$tmp/fake" <<'EOF'
+import json, sys
+def say(commands, done=False, analysis="a"):
+    return {"content": json.dumps({"analysis": analysis, "plan": "p", "commands": commands, "task_complete": done})}
+replies = [say([{"command": "echo hi > ran.txt && cat ran.txt"}, {"tool": "no_such_tool", "args": {"x": 1}}], analysis="Look first."),
+           say([], True, "It says\nhi."), say([], True, "Yes.")]
+for i, r in enumerate(replies, 1):
+    json.dump(r, open(f"{sys.argv[1]}/reply-{i}.json", "w"))
+EOF
+ev() { HOME="$tmp/home" LOCAL_BASE_URL=http://127.0.0.1:9/v1 LOCAL_API_KEY=none COMIDE_FAKE="$tmp/fake" ./comide run "look" --events --model local:stand-in --root "$tmp/ev" "$@"; }
+ev --yes > "$tmp/ev1.out" 2> "$tmp/ev1.err"
+same "exit 0" "0" "$?"
+ev > "$tmp/ev2.out" 2> /dev/null
+ev --yes --max-steps 1 > "$tmp/ev3.out" 2> /dev/null
+HOME="$tmp/home" env -u NOSUCH_BASE_URL ./comide run "look" --events --model nosuch:m --root "$tmp/ev" > "$tmp/ev4.out" 2> /dev/null
+same "exit 2 when it cannot start" "2" "$?"
+./comide --events < /dev/null > "$tmp/ev5.out" 2>&1
+same "a conversation has no events" "2" "$?"
+# The other loop, whose model is reached over HTTP.
+rm -rf "$tmp/fake9"; mkdir -p "$tmp/fake9"
+printf '%s' '{"content": "", "tool_calls": [{"name": "shell", "arguments": {"command": "echo by-tool"}}]}' > "$tmp/fake9/reply-1.json"
+printf '%s' '{"content": "Done by tool."}' > "$tmp/fake9/reply-2.json"
+port9=${FAKE_PORT9:-18939}
+python3 "$here/ci/fake-model.py" "$port9" "$tmp/fake9" & fake9=$!
+python3 -c 'import time; time.sleep(0.7)'
+HOME="$tmp/home" LOCAL_BASE_URL="http://127.0.0.1:$port9/v1" LOCAL_API_KEY=none ./comide run "look" --events --yes --loop tools --model local:stand-in --root "$tmp/ev" > "$tmp/ev6.out" 2> "$tmp/ev6.err"
+kill "$fake9" 2> /dev/null || true
+python3 - "$tmp" > "$tmp/ev.out" <<'EOF'
+import json, sys
+def read(n):
+    try: return [json.loads(l) for l in open(f"{sys.argv[1]}/ev{n}.out")]
+    except Exception as e: return [{"type": f"unreadable: {e}"}]
+types = lambda es: " ".join(e["type"] for e in es)
+a, b, c, d, f = read(1), read(2), read(3), read(4), read(6)
+pick = lambda es, t: [e for e in es if e["type"] == t]
+print("order", types(a))
+print("session", bool(a[0].get("session")) and a[0].get("model") == "local:stand-in")
+print("args", [e["args"].get("command") for e in pick(a, "call")][:1] == ["echo hi > ran.txt && cat ran.txt"] and pick(a, "call")[1]["args"] == {"x": 1})
+print("result", [(e["ran"], e["failed"]) for e in pick(a, "result")] == [(True, False), (True, True)] and "hi\n[exit code 0]" in pick(a, "result")[0]["text"])
+print("answer", [e["text"] for e in pick(a, "answer")] == ["It says\nhi."])
+print("end", a[-1].get("why"), a[-1].get("steps"))
+print("unasked", [(e["ran"], e["failed"]) for e in pick(b, "result")][:1] == [(False, True)])
+print("limit", c[-1].get("why"), len(pick(c, "answer")))
+print("error", types(d), "NOSUCH_BASE_URL" in d[0].get("text", ""))
+print("tools", types(f), f[-1].get("why"), f[-1].get("input"))
+EOF
+has "every line is an event, in the order things happened" "^order start step call result call result step step answer end$" "$tmp/ev.out"
+has "it begins with the session's name and the model" "^session True$" "$tmp/ev.out"
+has "a command is told as the model wrote it" "^args True$" "$tmp/ev.out"
+has "and what came of it, with what it printed" "^result True$" "$tmp/ev.out"
+has "the answer is an event, line breaks and all" "^answer True$" "$tmp/ev.out"
+has "the end says it was answered, and in how many steps" "^end answered 3$" "$tmp/ev.out"
+has "a person can still read along on stderr" "Look first" "$tmp/ev1.err"
+has "a command with nobody to ask is told as not run" "^unasked True$" "$tmp/ev.out"
+has "a run out of steps ends without an answer, and says so" "^limit max_steps 0$" "$tmp/ev.out"
+has "a run that cannot start says why" "^error error True$" "$tmp/ev.out"
+has "the loop that sends tools tells the same events" "^tools start step call result step answer end answered 2000$" "$tmp/ev.out"
+
 say "== on a terminal: the input box takes the keys, and what runs is shown running"
 # In a pseudo-terminal (ci/pty-drive.py): two wide characters typed, one erased, sent;
 # the model's reply runs a command that takes two seconds. From the epoch 15 stdlib to

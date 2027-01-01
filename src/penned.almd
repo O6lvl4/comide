@@ -27,6 +27,7 @@ import self.charge
 import self.checkpoints
 import self.convo
 import self.exchange
+import self.events
 import self.goal
 import self.handover
 import self.hooks
@@ -381,12 +382,14 @@ effect fn run_orders(opts: options.Options, setup: toolkit.Setup, sh0: shell.She
       // had never been on the screen.
       let rest = command_rest(opts.ui, command)
       if rest != "" then options.show(opts, rest)! else ()
+      events.called(opts, "shell", json.stringify(said.arguments(o)))!
       let before = shell.text_of(sh.dir + "/cwd")!
       let (p, refused) = if command == "" then (asking.Permission { run: true, allow_from_now: allow, said: "" }, "") else permitted(opts, setup, allow, o.command)!
       allow = p.allow_from_now
       if not p.run then {
         let why = if refused != "" then refused else declined(p.said)
         options.show(opts, ui.result_line(opts.ui, "not run", true))!
+        events.came_back(opts, "shell", false, true, "not run", why)!
         list.push(parts, said.shown(o) + "\n" + why)
         stopped = true
       } else {
@@ -403,6 +406,7 @@ effect fn run_orders(opts: options.Options, setup: toolkit.Setup, sh0: shell.She
         if printed != "" then options.show(opts, printed)! else ()
         options.show(opts, ui.result_line(opts.ui, charge.first_line(list.last(string.split(string.trim(text), "\n")) ?? "", int.max(20, opts.ui.width - 6))
           + (if post.stopped then " · a hook objects" else ""), bad or post.stopped))!
+        events.came_back(opts, "shell", true, bad or post.stopped, charge.first_line(list.last(string.split(string.trim(text), "\n")) ?? "", 200), text)!
         list.push(parts, said.shown(o) + "\n" + text + (if post.stopped then "\n\n[A check the user set up objects to this:]\n" + post.reason else ""))
         if command != "" then {
           let as_call = json.stringify(value.object([("command", value.string(o.command))]))
@@ -417,7 +421,9 @@ effect fn run_orders(opts: options.Options, setup: toolkit.Setup, sh0: shell.She
 
 effect fn answer(opts: options.Options, text: String) -> Unit = {
   let said_text = if string.trim(text) == "" then "(done)" else string.trim(text)
-  if opts.live then println("\n" + convo.answer_lines(opts.ui, said_text, true)) else println(said_text)
+  if opts.events then events.emit(opts, "answer", [("text", value.string(said_text))])!
+  else if opts.live then println("\n" + convo.answer_lines(opts.ui, said_text, true))
+  else println(said_text)
 }
 
 effect fn turn(opts: options.Options, setup0: toolkit.Setup, s: options.Session, user: String) -> options.Session = {
@@ -426,6 +432,7 @@ effect fn turn(opts: options.Options, setup0: toolkit.Setup, s: options.Session,
   let before = turn.hooked(opts, setup, "UserPromptSubmit", "", value.null(), "", user)!
   if before.stopped then {
     options.show(opts, "\n" + ui.result_line(opts.ui, "not sent: a hook stopped this request: " + before.reason, true))!
+    events.ended(opts, "hook", 0, 0.0, s.cost, 0, 0, 0)!
     s
   } else {
     let u = opts.ui
@@ -449,6 +456,8 @@ effect fn turn(opts: options.Options, setup0: toolkit.Setup, s: options.Session,
     var first_said = ""
     var acted = false
     var done = false
+    // Why the request ended, for a program that reads the events.
+    var why_ended = "answered"
     var work = watch.fresh(s.check)
     var check_rounds = 0
     var sigs: List[String] = []
@@ -482,14 +491,17 @@ effect fn turn(opts: options.Options, setup0: toolkit.Setup, s: options.Session,
       messages = with_told(messages, waiting.told(opts)!)
       if steps >= opts.max_steps then {
         options.show(opts, "\n" + ui.note_line(u, "stopped after " + int.to_string(steps) + " steps without a final answer; say how to continue"))!
+        why_ended = "max_steps"
         done = true
       } else match heard(opts, setup.scratch, s.steps + steps + 1, messages, 0) {
         err(e) => {
           options.show(opts, "\n" + ui.result_line(u, "the model could not be reached: " + string.take(e, 300), true))!
+          why_ended = "model_error"
           done = true
         },
         ok(none) => {
           options.show(opts, ui.result_line(u, "Interrupted · what should comide do instead?", true))!
+          why_ended = "interrupted"
           done = true
         },
         ok(some(r)) => {
@@ -503,12 +515,14 @@ effect fn turn(opts: options.Options, setup0: toolkit.Setup, s: options.Session,
           turn.record_cost(s.cost + cost)!
           match said.read_reply(r.content, true, r.finish != "length") {
             err(reason) => {
+              events.stepped(opts, s.steps + steps, "", r.usd, r.input, r.cached, r.output)!
               options.show(opts, "\n" + ui.note_line(u, "the reply could not be read (" + reason + "); nothing was run"))!
               let (now, what) = charge.after_unread(unread, r.content, reason, r.finish == "length")
               unread = now
               match what {
                 GiveUp(why) => {
                   options.show(opts, "\n" + ui.result_line(u, why + "; say how to continue", true))!
+                  why_ended = "unreadable"
                   done = true
                 },
                 Again(note) => list.push(messages, exchange.message("user", note)),
@@ -516,6 +530,7 @@ effect fn turn(opts: options.Options, setup0: toolkit.Setup, s: options.Session,
             },
             ok(w) => {
               unread = charge.none_unread()
+              events.stepped(opts, s.steps + steps, w.analysis, r.usd, r.input, r.cached, r.output)!
               let had_orders = not list.is_empty(w.orders)
               // The analysis of a step that goes on is shown as a note; the last one is the answer.
               if string.trim(w.analysis) != "" and (had_orders or not w.complete) then options.show(opts, "\n" + ui.note_line(u, charge.first_line(w.analysis, 300)))!
@@ -541,6 +556,7 @@ effect fn turn(opts: options.Options, setup0: toolkit.Setup, s: options.Session,
               // ends here, with what was run on record, and what they typed is the next one.
               if waiting.stopping(opts)! then {
                 list.push(messages, exchange.message("user", ran.seen + "\n\n[The user stopped the request here to say something else.]"))
+                why_ended = "interrupted"
                 done = true
               } else match next {
                 Work => {
@@ -553,6 +569,7 @@ effect fn turn(opts: options.Options, setup0: toolkit.Setup, s: options.Session,
                     if loop_warned then {
                       options.show(opts, "\n" + ui.note_line(u, "stopped: the same calls kept coming back; say how to continue"))!
                       list.push(messages, exchange.message("user", ran.seen))
+                      why_ended = "repeating"
                       done = true
                     } else {
                       options.show(opts, "\n" + ui.note_line(u, "the same calls three times over; comide asks the model to step back"))!
@@ -632,6 +649,7 @@ effect fn turn(opts: options.Options, setup0: toolkit.Setup, s: options.Session,
     shell.keep(sh)!
     let _ = fs.write_text(setup.scratch + "/transcript.json", json.stringify(value.array(messages)))
     if steps > 0 then options.show(opts, "\n" + ui.footer(u, steps, tin, tcached, tout, convo.usd(cost), convo.usd(s.cost + cost)))!
+    events.ended(opts, why_ended, steps, cost, s.cost + cost, tin, tcached, tout)!
     { ...s, messages: messages, cost: s.cost + cost, allow_shell: allow, steps: s.steps + steps, check: work.check,
       goal: if aim_met then "" else s.goal, last_in: last_in }
   }

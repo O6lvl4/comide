@@ -12,10 +12,11 @@ import self.ui
 // `written` is the loop that asks the model in writing and gives it one terminal
 // (penned.almd, --loop written), in place of the one that sends tools (turn.almd).
 // `aside` is the file that holds what the person types while a request is worked
-// (waiting.almd), "" where no keys are read.
+// (waiting.almd), "" where no keys are read. `events` has a -p request tell a program
+// what it does, a JSON object a line on stdout (events.almd).
 type Options = { root: String, model: String, effort: String, max_steps: Int, max_tokens: Int, yes: Bool, prompt: String, golemide: String, live: Bool, tui: Bool, ui: ui.Ui, runner: String,
   take_up: Bool = false, take_up_id: String = "", goal: String = "", trust_project: Bool = false,
-  plan: Bool = false, read_only: Bool = false, written: Bool = false, confined: Bool = false, aside: String = "" }
+  plan: Bool = false, read_only: Bool = false, written: Bool = false, confined: Bool = false, aside: String = "", events: Bool = false }
 
 fn with_model(o: Options, m: String) -> Options = { ...o, model: m }
 

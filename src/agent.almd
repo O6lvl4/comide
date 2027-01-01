@@ -43,6 +43,7 @@ import self.memory
 import self.goal
 import self.settings
 import self.mcp
+import self.events
 import self.rules
 import self.checkpoints
 import self.waiting
@@ -259,6 +260,7 @@ effect fn chat(opts0: options.Options) -> Result[Int, String] = {
     history_file: home + "/.comide/history", home: home,
     session_id: match kept { some(k) => if k.id == "" then int.to_string(datetime.now_ms()) else k.id, none => int.to_string(datetime.now_ms()) } }
   if not opts0.live then {
+    events.emit(opts0, "start", [("session", value.string(place.session_id)), ("model", value.string(opts0.model)), ("root", value.string(opts0.root))])!
     let after = one_turn(opts0, setup, start, context_for(opts0.root, "", opts0.prompt)!)!
     penned.close(setup)!
     // A helper's conversation is not the person's: kept, it would be the one --continue finds.
@@ -835,7 +837,7 @@ fn absolute(root: String, cwd: String) -> String = {
 }
 
 let CHAT_USAGE = """
-comide [run PROMPT | -p PROMPT] [--continue | --resume ID] [--root DIR] [--model M] [--effort E] [--yes] [--max-steps N] [--golemide PATH] [--runner PROG]
+comide [run PROMPT | -p PROMPT] [--continue | --resume ID] [--root DIR] [--model M] [--effort E] [--yes] [--events] [--max-steps N] [--golemide PATH] [--runner PROG]
 
   run PROMPT       one request, answered, then exit; without it, a conversation
   -p PROMPT        the same as run
@@ -865,6 +867,9 @@ comide [run PROMPT | -p PROMPT] [--continue | --resume ID] [--root DIR] [--model
                    ($COMIDE_LOOP). The default, written, asks the model to answer every
                    step in writing and gives it one terminal that lasts; the tools are
                    the same ones
+  --events         with run or -p: what it does, for a program to read, as one JSON
+                   object a line on stdout (start, step, call, result, answer, end;
+                   error when it cannot start). The README says what each holds
   --yes            run shell and verify commands without asking
   --trust-project  use the allow rules and hooks in this project's .comide/settings.json,
                    as the file is now; without it only its ask and deny rules are used
@@ -920,8 +925,17 @@ effect fn cli(raw: List[String]) -> Int = {
       read_only: has(args, "--read-only") or helper,
       written: (opt(args, "--loop") ?? (env.get("COMIDE_LOOP") ?? "")) != "tools",
       confined: has(args, "--confined") or (env.get("COMIDE_CONFINED") ?? "") == "1",
+      events: has(args, "--events"),
     }
-    match chat(opts) { ok(code) => code, err(e) => { eprintln(e); 2 } }
+    if opts.events and opts.live then { eprintln("--events is for one request: comide run PROMPT --events"); 2 }
+    else match chat(opts) {
+      ok(code) => code,
+      err(e) => {
+        events.emit(opts, "error", [("text", value.string(e))])!
+        eprintln(e)
+        2
+      },
+    }
   }
 }
 
