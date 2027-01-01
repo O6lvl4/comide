@@ -41,6 +41,12 @@ until they pass.
    `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_API_TOKEN` in `~/.config/golemide/.env`
    (or the project's `.env`, or the environment). golemide's `solve` runs on them.
 
+On Linux, `ci/package.sh OUT` packs comide, golemide and hew as static binaries in one
+archive, `comide-linux-x86_64.tar.gz` or `comide-linux-aarch64.tar.gz`. It starts on any
+distribution that has bash, Alpine included: unpack it and put the directory on `PATH`.
+Every change is built this way and checked, and a tag `v*` publishes the archives as a
+release.
+
 The conversation's model is `--model PROVIDER:MODEL` (or `/model`):
 
 | `--model` | runs on |

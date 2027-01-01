@@ -13,6 +13,9 @@ tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 # The person's own settings and keys are not part of what is checked.
 export XDG_CONFIG_HOME="$tmp/config"
+# What is drawn on a terminal is checked too, and nothing is drawn where TERM is not set,
+# as in a GitHub job.
+export TERM=xterm-256color; unset NO_COLOR
 
 say()  { printf '%s\n' "$*"; }
 bad()  { say "FAIL: $*"; fails=$((fails + 1)); }
