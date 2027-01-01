@@ -159,7 +159,7 @@ test "the most recent session is the one continued, and one can be asked for by 
   assert_eq(result.map(wanted(home, "/w/p", ""), (k) => k.title), ok("second"))
   assert_eq(result.map(wanted(home, "/w/p", "1000"), (k) => k.title), ok("first"))
   assert_eq(result.map(wanted(home, "/w/p", "nope"), (k) => k.title), err("no session nope in this project; the sessions are in " + home + "/.comide/sessions/%2Fw%2Fp"))
-  assert_eq(string.trim(process.exec("bash", ["-c", "stat -f %Lp '" + home + "/.comide/sessions/%2Fw%2Fp/1000.json' 2>/dev/null || stat -c %a '" + home + "/.comide/sessions/%2Fw%2Fp/1000.json'"]) ?? ""), "600")
+  assert_eq(string.trim(process.exec("bash", ["-c", "stat -c %a '" + home + "/.comide/sessions/%2Fw%2Fp/1000.json' 2>/dev/null || stat -f %Lp '" + home + "/.comide/sessions/%2Fw%2Fp/1000.json'"]) ?? ""), "600")
   assert_eq(sound_id("1795000000000"), "1795000000000")
   assert_eq(sound_id("../x"), "")
   assert_eq(sound_id("12abc"), "")
