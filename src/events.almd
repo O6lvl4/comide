@@ -1,0 +1,71 @@
+// What a run does, for a program to read: `comide run PROMPT --events`.
+//
+// One JSON object a line on stdout, each written as the thing happens, and nothing else
+// there: the last answer is an event too. What a person reads goes to stderr as it does
+// without the flag. A reader takes the `type` it knows and passes over the others, so a
+// type or a field can be added later without breaking it.
+//
+// An answer may come more than once in a run (said, gone back to work on, said again);
+// the last one before `end` is the answer. `end` is the last line of a run that started,
+// and says why it ended; `error` is the only line of one that could not.
+
+import json
+import self.options
+
+// What is kept of a tool's output. The whole of it can be megabytes, and the reader is
+// told when it was cut.
+let TEXT_MAX = 20000
+
+fn line(kind: String, fields: List[(String, Value)]) -> String =
+  json.stringify(value.object([("type", value.string(kind))] + fields))
+
+// A call's arguments as the object they are, or as the text the model wrote when it is
+// not one.
+fn args_of(arguments: String) -> Value =
+  if string.trim(arguments) == "" then value.object([])
+  else json.parse(arguments) ?? value.string(arguments)
+
+fn result_fields(tool: String, ran: Bool, failed: Bool, brief: String, text: String) -> List[(String, Value)] = [
+  ("tool", value.string(tool)), ("ran", value.bool(ran)), ("failed", value.bool(failed)), ("brief", value.string(brief)),
+  ("text", value.string(string.take(text, TEXT_MAX))), ("cut", value.bool(string.len(text) > TEXT_MAX))]
+
+effect fn emit(opts: options.Options, kind: String, fields: List[(String, Value)]) -> Unit =
+  if opts.events then println(line(kind, fields)) else ()
+
+effect fn called(opts: options.Options, tool: String, arguments: String) -> Unit =
+  emit(opts, "call", [("tool", value.string(tool)), ("args", args_of(arguments))])!
+
+effect fn came_back(opts: options.Options, tool: String, ran: Bool, failed: Bool, brief: String, text: String) -> Unit =
+  emit(opts, "result", result_fields(tool, ran, failed, brief, text))!
+
+// One reply of the model: what it said it sees, and what the call took. `usd` is 0 where
+// the price is not known, which is every service but the ones almai has prices for; the
+// tokens are the provider's own count.
+effect fn stepped(opts: options.Options, step: Int, text: String, usd: Float, input: Int, cached: Int, output: Int) -> Unit =
+  emit(opts, "step", [("step", value.int(step)), ("text", value.string(text)), ("usd", value.float(usd)),
+    ("input", value.int(input)), ("cached", value.int(cached)), ("output", value.int(output))])!
+
+// `why` is answered, max_steps, model_error, unreadable, repeating, interrupted or hook.
+effect fn ended(opts: options.Options, why: String, steps: Int, usd: Float, session_usd: Float, input: Int, cached: Int, output: Int) -> Unit =
+  emit(opts, "end", [("why", value.string(why)), ("steps", value.int(steps)), ("usd", value.float(usd)), ("session_usd", value.float(session_usd)),
+    ("input", value.int(input)), ("cached", value.int(cached)), ("output", value.int(output))])!
+
+test "an event is one line, whatever is in it" {
+  let l = line("answer", [("text", value.string("one\ntwo \"three\""))])
+  assert(not string.contains(l, "\n"))
+  assert_eq(value.get_string(json.parse(l) ?? value.null(), "text") ?? "", "one\ntwo \"three\"")
+  assert_eq(value.get_string(json.parse(l) ?? value.null(), "type") ?? "", "answer")
+}
+
+test "a call's arguments are an object, or the text when they are not JSON" {
+  assert_eq(value.get_string(args_of("{\"path\": \"a.md\"}"), "path") ?? "", "a.md")
+  assert_eq(value.as_string(args_of("{oops")) ?? "", "{oops")
+  assert_eq(json.stringify(args_of("")), "{}")
+}
+
+test "a long output is cut, and says so" {
+  let long = value.object(result_fields("shell", true, false, "", string.repeat("a", TEXT_MAX + 1)))
+  assert_eq(string.len(value.get_string(long, "text") ?? ""), TEXT_MAX)
+  assert(value.get_bool(long, "cut") ?? false)
+  assert(not (value.get_bool(value.object(result_fields("shell", true, false, "", "a")), "cut") ?? true))
+}

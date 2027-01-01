@@ -215,6 +215,30 @@ cheap model does this well. It is started from `comide` on `PATH` (`$COMIDE_BIN`
 another), goes through the same runner, and cannot start a helper of its own. What it
 spent is counted in the session's cost.
 
+## For another program
+
+`comide run "..." --events` tells a program what it does: one JSON object a line on
+stdout, each written as it happens, and nothing else there. What a person reads still
+goes to stderr. `comide --version` is 0.9.13 or later where the flag is there.
+
+| `type` | When | Holds |
+|---|---|---|
+| `start` | the run begins | `session` (for `--resume`), `model`, `root` |
+| `step` | the model has replied | `step`, `text` (what it says it sees), `usd`, `input`, `cached`, `output` |
+| `call` | before a command or a tool | `tool`, `args` |
+| `result` | after it | `tool`, `ran` (false: stopped by a rule, a hook, or nobody there to ask), `failed`, `brief`, `text`, `cut` (true: `text` is the first 20,000 characters) |
+| `answer` | comide answers | `text`; when there are several, the last is the answer |
+| `end` | the run is over | `why`, `steps`, `usd`, `session_usd`, `input`, `cached`, `output` |
+| `error` | it could not start | `text`; the exit status is 2 |
+
+`why` is `answered`, `max_steps`, `model_error`, `unreadable` (the model's replies could
+not be read), `repeating`, `interrupted` or `hook`. Look at it and not at the exit status,
+which is 0 for any run that started. `usd` is 0 where the service's price is not known;
+the token counts are the service's own. Pass over a `type` or a field you do not know.
+
+To keep the model's key away from comide, point it at a proxy of yours that adds the key:
+`--model NAME:MODEL`, with `NAME_BASE_URL` the proxy and `NAME_API_KEY` any word.
+
 ## Plan mode
 
 `/plan` (or `--plan`) has comide look at the project and answer with a plan: what it

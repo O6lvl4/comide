@@ -13,6 +13,7 @@ import self.toolkit
 import self.ui
 import self.watch
 import self.convo
+import self.events
 import self.options
 import self.asking
 import self.waiting
@@ -27,11 +28,11 @@ import self.hooks
 // call: the size of the conversation, which decides when a hand-over note takes its place.
 // `aim` is the session's goal (goal.almd), "" for none: how many times the model has been
 // asked whether it is met, whether the last thing said to it was that question, and
-// whether it has said it is.
+// whether it has said it is. `why` is why the turn ended, for events.almd.
 type Turn = { messages: List[Value], cost: Float, allow: Bool, steps: Int, done: Bool, interrupted: Bool,
   tin: Int, tcached: Int, tout: Int, work: watch.Work, check_rounds: Int, sigs: List[String], loop_warned: Bool,
   request: String, last_in: Int,
-  aim: String, aim_rounds: Int, aim_asked: Bool, aim_met: Bool }
+  aim: String, aim_rounds: Int, aim_asked: Bool, aim_met: Bool, why: String = "answered" }
 
 fn said(t: Turn, m: Value) -> Turn = { ...t, messages: t.messages + [m] }
 
@@ -58,6 +59,7 @@ effect fn turn(opts: options.Options, setup0: toolkit.Setup, s: options.Session,
   let before = hooked(opts, setup, "UserPromptSubmit", "", value.null(), "", user)!
   if before.stopped then {
     options.show(opts, "\n" + ui.result_line(opts.ui, "not sent: a hook stopped this request: " + before.reason, true))!
+    events.ended(opts, "hook", 0, 0.0, s.cost, 0, 0, 0)!
     s
   } else worked(opts, setup, s, user, user
     + (if before.printed == "" then "" else "\n\n[Added by a hook]\n" + before.printed)
@@ -96,6 +98,7 @@ effect fn worked(opts: options.Options, setup: toolkit.Setup, s: options.Session
   // of zeros under it would only be noise.
   if not (t.interrupted and t.steps == 0) then
     options.show(opts, "\n" + ui.footer(opts.ui, t.steps, t.tin, t.tcached, t.tout, convo.usd(t.cost), convo.usd(s.cost + t.cost)))!
+  events.ended(opts, t.why, t.steps, t.cost, s.cost + t.cost, t.tin, t.tcached, t.tout)!
   { ...s, messages: t.messages, cost: s.cost + t.cost, allow_shell: t.allow, steps: s.steps + t.steps, check: t.work.check,
     goal: if t.aim_met then "" else s.goal, last_in: t.last_in }
 }
@@ -133,21 +136,22 @@ effect fn step(opts: options.Options, setup: toolkit.Setup, s: options.Session, 
   let said_meanwhile = waiting.told(opts)!
   let t1 = if said_meanwhile == "" then t0 else { ...t0, messages: t0.messages + [convo.message("user", said_meanwhile)] }
   // Stopped to say something else at once: the request ends here.
-  let t = if waiting.stopping(opts)! then { ...t1, steps: opts.max_steps + 1, done: true } else t1
+  let t = if waiting.stopping(opts)! then { ...t1, steps: opts.max_steps + 1, done: true, why: "interrupted" } else t1
   if t.steps >= opts.max_steps then {
     options.show(opts, "\n" + ui.note_line(u, "stopped after " + int.to_string(t.steps) + " steps without a final answer; say how to continue"))!
-    ended(t)
+    ended(if t.done then t else { ...t, why: "max_steps" })
   } else match waiting.call_model(opts, setup.scratch, t.messages, 0) {
     err(e) => {
       options.show(opts, "\n" + ui.result_line(u, "the model could not be reached: " + string.take(e, 300), true))!
-      ended(t)
+      ended({ ...t, why: "model_error" })
     },
     ok(h) => if h.interrupted then {
       options.show(opts, ui.result_line(u, "Interrupted · what should comide do instead?", true))!
-      { ...t, done: true, interrupted: true }
+      { ...t, done: true, interrupted: true, why: "interrupted" }
     } else {
       let r = h.reply
       let calls = convo.with_ids(r.calls, s.steps + t.steps)
+      events.stepped(opts, s.steps + t.steps + 1, r.content, r.cost_usd, r.input_tokens, r.cached_tokens, r.output_tokens)!
       let spent = said({ ...t, cost: t.cost + r.cost_usd, tin: t.tin + r.input_tokens, tcached: t.tcached + r.cached_tokens,
         tout: t.tout + r.output_tokens, last_in: r.input_tokens }, convo.assistant_message(r.content, calls))
       let next = if list.is_empty(calls) then answered(opts, setup, spent, h)! else acted(opts, setup, spent, h, calls)!
@@ -224,7 +228,7 @@ effect fn looping(opts: options.Options, t: Turn) -> Turn =
   if not watch.repeating(t.sigs) then t
   else if t.loop_warned then {
     options.show(opts, "\n" + ui.note_line(opts.ui, "stopped: the same calls kept coming back; say how to continue"))!
-    ended(t)
+    ended({ ...t, why: "repeating" })
   } else {
     options.show(opts, "\n" + ui.note_line(opts.ui, "the same calls three times over; comide asks the model to step back"))!
     said({ ...t, loop_warned: true, sigs: ([]: List[String]) }, convo.message("user", watch.LOOP_NOTE))
@@ -277,6 +281,7 @@ effect fn ticked(stop: String) -> Unit =
 effect fn run_call(opts: options.Options, setup: toolkit.Setup, c: model.ToolCall, ran: Ran) -> Ran = {
   let u = opts.ui
   options.show(opts, "\n" + ui.call_line(u, c.name, tools.call_label(c.name, c.arguments)))!
+  events.called(opts, c.name, c.arguments)!
   // The settings speak first (rules.almd); a call they say nothing of is asked about as
   // it always was. `refused` is what the model is told when the settings stopped the call.
   let (rule_tool, about) = tools.subject_of(c.name, c.arguments, setup.root)
@@ -317,6 +322,7 @@ effect fn run_call(opts: options.Options, setup: toolkit.Setup, c: model.ToolCal
   let r = if post.stopped then toolkit.ToolResult { text: r0.text + "\n\n[A check the user set up objects to this:]\n" + post.reason, brief: r0.brief + " · a hook objects", failed: true, cost_usd: r0.cost_usd }
     else r0
   options.show(opts, ui.result_line(u, r.brief, r.failed))!
+  events.came_back(opts, c.name, p.run, r.failed, r.brief, r.text)!
   Ran { results: ran.results + [convo.tool_message(c.id, r.text)], allow: p.allow_from_now, spent: ran.spent + r.cost_usd,
     work: if p.run then watch.after(ran.work, c.name, c.arguments, r.failed) else ran.work }
 }
@@ -327,6 +333,7 @@ effect fn run_call(opts: options.Options, setup: toolkit.Setup, c: model.ToolCal
 effect fn run_check(opts: options.Options, setup: toolkit.Setup, command: String, allow0: Bool) -> (String, Bool, Bool, Bool) = {
   let u = opts.ui
   options.show(opts, "\n" + ui.call_line(u, "shell", command + "  (comide checks the change)"))!
+  events.called(opts, "shell", json.stringify(value.object([("command", value.string(command))])))!
   // comide's own check is a shell command like any other, and a hook for shell hears of it.
   let pre = hooked(opts, setup, "PreToolUse", "shell", value.object([("command", value.string(command))]), "", "")!
   let p = if pre.stopped then asking.Permission { run: false, allow_from_now: allow0, said: "" }
@@ -339,17 +346,20 @@ effect fn run_check(opts: options.Options, setup: toolkit.Setup, command: String
   }
   if not p.run then {
     options.show(opts, ui.result_line(u, "not run", true))!
+    events.came_back(opts, "shell", false, true, "not run", "")!
     ("", false, false, p.allow_from_now)
   } else {
     let r = tools.run(setup, "shell", json.stringify(value.object([("command", value.string(command))])))!
     options.show(opts, ui.result_line(u, r.brief, r.failed))!
+    events.came_back(opts, "shell", true, r.failed, r.brief, r.text)!
     (r.text, r.failed, true, p.allow_from_now)
   }
 }
 
 // What is left of an answer once the streamed lines are on screen.
 effect fn finish_answer(opts: options.Options, r: model.Reply, printed: Int) -> Unit =
-  if not opts.live then println(convo.final_text(r))
+  if opts.events then events.emit(opts, "answer", [("text", value.string(convo.final_text(r)))])!
+  else if not opts.live then println(convo.final_text(r))
   else {
     let rest = string.drop(r.content, printed)
     if string.trim(rest) != "" then println((if printed == 0 then "\n" else "") + convo.answer_lines(opts.ui, rest, printed == 0))
