@@ -12,7 +12,7 @@
 //   next(state, {"type": "results", ...}) -> {"state", "do": "ask", ...}
 //   next(state, {"type": "reply", ...})   -> {"state", "do": "answer", "text", "skills"}
 //
-// Anything may also come back as {"do": "stop", "why": "repeating" | "empty" | "bad_event"}.
+// Anything may also come back as {"do": "stop", "why": "empty" | "bad_event"}.
 // The host holds the state as the text it is, and passes over a field it does not know.
 //
 // What the model is told when a limit is reached or a call cannot be run is the host's to
@@ -34,7 +34,7 @@ local fn inside(v: Value, key: String) -> Value = value.get(v, key) ?? value.obj
 // The state, read from its text and written back to it. `used` are the calls made and
 // `read` the characters their results came to; `opened` are the skills the model read.
 type State = { messages: List[Value], tools: List[Value], skills: List[Value], notes: Value, max_calls: Int, max_chars: Int,
-  used: Int, read: Int, steps: Int, last: Bool, warned: Bool, sigs: List[String], opened: List[String], waiting: List[Value] }
+  used: Int, read: Int, steps: Int, last: Bool, warned: Bool, stuck: Bool, sigs: List[String], opened: List[String], waiting: List[Value] }
 
 local fn names(xs: List[String]) -> Value = value.array(list.map(xs, (x) => value.string(x)))
 local fn texts(v: Value, key: String) -> List[String] = list.filter_map(items(v, key), (x) => result.to_option(value.as_string(x)))
@@ -42,13 +42,13 @@ local fn texts(v: Value, key: String) -> List[String] = list.filter_map(items(v,
 local fn packed(s: State) -> String = json.stringify(value.object([
   ("messages", value.array(s.messages)), ("tools", value.array(s.tools)), ("skills", value.array(s.skills)), ("notes", s.notes),
   ("max_calls", value.int(s.max_calls)), ("max_chars", value.int(s.max_chars)), ("used", value.int(s.used)), ("read", value.int(s.read)),
-  ("steps", value.int(s.steps)), ("last", value.bool(s.last)), ("warned", value.bool(s.warned)), ("sigs", names(s.sigs)),
+  ("steps", value.int(s.steps)), ("last", value.bool(s.last)), ("warned", value.bool(s.warned)), ("stuck", value.bool(s.stuck)), ("sigs", names(s.sigs)),
   ("opened", names(s.opened)), ("waiting", value.array(s.waiting))]))
 
 local fn unpacked(v: Value) -> State = State {
   messages: items(v, "messages"), tools: items(v, "tools"), skills: items(v, "skills"), notes: inside(v, "notes"),
   max_calls: whole(v, "max_calls", MAX_CALLS), max_chars: whole(v, "max_chars", MAX_CHARS), used: whole(v, "used", 0), read: whole(v, "read", 0),
-  steps: whole(v, "steps", 0), last: value.get_bool(v, "last") ?? false, warned: value.get_bool(v, "warned") ?? false,
+  steps: whole(v, "steps", 0), last: value.get_bool(v, "last") ?? false, warned: value.get_bool(v, "warned") ?? false, stuck: value.get_bool(v, "stuck") ?? false,
   sigs: texts(v, "sigs"), opened: texts(v, "opened"), waiting: items(v, "waiting") }
 
 local fn note(s: State, key: String, otherwise: String) -> String = { let n = text(s.notes, key); if n == "" then otherwise else n }
@@ -74,9 +74,9 @@ local fn offered(s: State) -> List[Value] =
         value.object([("type", value.string("object")), ("properties", value.object([("name", value.object([("type", value.string("string")),
           ("enum", names(list.map(s.skills, (k) => text(k, "name"))))]))])), ("required", names(["name"])), ("additionalProperties", value.bool(false))]))])
 
-// Ask the model. Past a limit it is asked once more, with no tools, to answer from what it has.
+// Ask the model. Past a limit, or still going round in circles after being told, it is asked once more, with no tools, to answer from what it has.
 local fn asking(s0: State) -> String = {
-  let over = s0.used >= s0.max_calls or s0.read >= s0.max_chars
+  let over = s0.stuck or s0.used >= s0.max_calls or s0.read >= s0.max_chars
   let s1 = if over and not s0.last then { ...s0, last: true, messages: s0.messages + [exchange.message("user", note(s0, "last",
     "(No more tools from here. Answer from what you have found so far, and say what is missing.)"))] } else s0
   let s = { ...s1, messages: shorten.compacted(s1.messages) }
@@ -85,7 +85,7 @@ local fn asking(s0: State) -> String = {
 
 // ---- what has happened -------------------------------------------------------------------
 
-local fn started(e: Value) -> String = asking({ ...unpacked(e), used: 0, read: 0, steps: 0, last: false, warned: false, sigs: [], opened: [], waiting: [],
+local fn started(e: Value) -> String = asking({ ...unpacked(e), used: 0, read: 0, steps: 0, last: false, warned: false, stuck: false, sigs: [], opened: [], waiting: [],
   messages: [exchange.message("system", text(e, "system"))] + items(e, "messages") + [exchange.message("user", text(e, "user"))] })
 
 local fn replied(s0: State, e: Value) -> String = {
@@ -146,7 +146,7 @@ local fn came_back(s0: State, e: Value) -> String = {
   }))
   let s = { ...s0, waiting: [], messages: s0.messages + said, read: s0.read + list.fold(said, 0, (n, m) => n + string.len(text(m, "content"))) }
   if not circles.repeating(s.sigs) then asking(s)
-  else if s.warned then stopped(s, "repeating")
+  else if s.warned then asking({ ...s, stuck: true })
   else asking({ ...s, warned: true, sigs: [], messages: s.messages + [exchange.message("user", note(s, "looping", circles.LOOP_NOTE))] })
 }
 
@@ -229,13 +229,14 @@ test "past a limit it is asked once more, without tools, in the host's words" {
   assert(list.is_empty(items(read_out(long), "tools")))
 }
 
-test "going round in circles is said once, then stopped" {
+test "going round in circles is said once, then it must answer" {
   var out = first_start([])
   var i = 0
   while i < 3 { out = after(after(out, calling([call_of("find", "{}")])), back("call_" + int.to_string(i) + "_0", "same")); i = i + 1 }
   assert_eq(last_words(out), circles.LOOP_NOTE)
   while i < 6 { out = after(after(out, calling([call_of("find", "{}")])), back("call_" + int.to_string(i) + "_0", "same")); i = i + 1 }
-  assert_eq(text(read_out(out), "why"), "repeating")
+  assert_eq(text(read_out(out), "do"), "ask")
+  assert(list.is_empty(items(read_out(out), "tools")))
 }
 
 test "what was reasoned goes back, and a text that cannot be read stops and says so" {
