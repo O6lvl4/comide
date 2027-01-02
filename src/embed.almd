@@ -7,7 +7,7 @@
 // happened since, and says what to do now. It reads nothing and starts nothing, which is
 // why it builds for a JS host (ci/embed.sh) and can be replayed from what it was given.
 //
-//   next("", {"type": "start", ...})      -> {"state": "...", "do": "ask", "messages", "tools"}
+//   next("", {"type": "start", ...})      -> {"state": "...", "do": "ask", "messages", "tools", "skills"}
 //   next(state, {"type": "reply", ...})   -> {"state", "do": "call", "calls": [{id, name, args}]}
 //   next(state, {"type": "results", ...}) -> {"state", "do": "ask", ...}
 //   next(state, {"type": "reply", ...})   -> {"state", "do": "answer", "text", "skills"}
@@ -80,7 +80,7 @@ local fn asking(s0: State) -> String = {
   let s1 = if over and not s0.last then { ...s0, last: true, messages: s0.messages + [exchange.message("user", note(s0, "last",
     "(No more tools from here. Answer from what you have found so far, and say what is missing.)"))] } else s0
   let s = { ...s1, messages: shorten.compacted(s1.messages) }
-  doing(s, "ask", [("messages", value.array(s.messages)), ("tools", value.array(offered(s)))])
+  doing(s, "ask", [("messages", value.array(s.messages)), ("tools", value.array(offered(s))), ("skills", names(s.opened))])
 }
 
 // ---- what has happened -------------------------------------------------------------------
@@ -203,6 +203,7 @@ test "a skill is opened by the loop, once asked for, and named in the answer" {
   let b = after(a, calling([call_of("read_skill", "{\"name\": \"weekly\"}")]))
   assert_eq(text(read_out(b), "do"), "ask")
   assert_eq(last_words(b), "HOW")
+  assert_eq(texts(read_out(b), "skills"), ["weekly"])
   assert_eq(texts(read_out(after(b, saying("ok"))), "skills"), ["weekly"])
 }
 

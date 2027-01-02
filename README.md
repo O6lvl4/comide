@@ -276,7 +276,7 @@ for (;;) {
 model is given their names and a tool to open one), `max_calls` (20), `max_chars` of
 results (200,000), and `notes`, the host's own wording for what the model is told at a
 limit (`last`, `looping`, `too_many`, `no_tool`, `no_skill`, `bad_arguments`, `not_run`,
-`skill_tool`). Past a limit the model is asked once more, without tools. `why` is
+`skill_tool`). `skills` in what comes back are the ones opened so far. Past a limit the model is asked once more, without tools. `why` is
 `repeating`, `empty` or `bad_event`. Old results are shortened and repeated calls are
 noticed by the code the terminal uses.
 
