@@ -65,9 +65,26 @@ effect fn tool_dirs() -> List[String] = match env.get("COMIDE_CONFINED_TOOLS") {
     // ~/.cargo is left out because its credentials file would.
     let home = env.get("HOME") ?? ""
     let own = if home == "" then [] else [home + "/.local/bin", home + "/.local/share/qusp", home + "/.rustup", home + "/.config/git"]
-    list.unique(list.filter([xcode, "/Library/Developer/CommandLineTools", "/nix", "/opt/homebrew", "/usr/local"] + own, (d) => d != "" and fs.exists(d)))
+    list.unique(list.filter([xcode, "/Library/Developer/CommandLineTools", "/nix", "/opt/homebrew", "/usr/local"] + own + git_settings(home)!, (d) => d != "" and fs.exists(d)))
   },
 }
+
+// Where git's settings really are when they are links into a repository of dotfiles: git
+// stops at once when it cannot read them. Only a directory itself named git is shown, so
+// that a link to a file kept beside other things does not open those.
+effect fn git_settings(home: String) -> List[String] =
+  if home == "" then []
+  else match process.output(process.ProcessCommand { cmd: "bash", args: ["-c", "for f in config ignore attributes; do [ -L \"$1/$f\" ] && readlink -f \"$1/$f\"; done; true", "-", home + "/.config/git"] }) {
+    ok(st) => git_dirs(st.stdout),
+    err(_) => [],
+  }
+
+fn git_dirs(links: String) -> List[String] =
+  list.unique(list.filter_map(string.lines(links), (f) => {
+    let parts = string.split(f, "/")
+    let dir = list.take(parts, int.max(0, list.len(parts) - 1))
+    if (list.last(dir) ?? "") == "git" then some(list.join(dir, "/")) else none
+  }))
 
 // The composition nautra is given: one tool, the terminal, and who may call it.
 // `state` is the terminal's own directory (its working directory, its variables, its
@@ -204,6 +221,11 @@ test "the composition names one tool, the project first among its mounts, and no
   assert(string.contains(c, "net = []"))
   assert(string.contains(c, "porta = [\"--deny-read\", \"/home/u/.ssh\"]"))
   assert(not string.contains(c, "reads"))
+}
+
+test "git's linked settings open the directory named git they are in, and no other" {
+  assert_eq(git_dirs("/h/dot/.config/git/config\n/h/dot/.config/git/ignore\n/h/dot/gitconfig\n"), ["/h/dot/.config/git"])
+  assert_eq(git_dirs(""), [])
 }
 
 test "an answer is its text; an error is said as one" {
