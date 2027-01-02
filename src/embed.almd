@@ -103,7 +103,11 @@ local fn is_object(v: Value) -> Bool = match value.as_object(v) { ok(_) => true,
 local fn has_tool(s: State, name: String) -> Bool = list.any(s.tools, (t) => text(t, "name") == name)
 
 local fn answer_to(id: String, words: String) -> Value = value.object([("id", value.string(id)), ("text", value.string(words))])
-local fn refusal(words: String) -> String = json.stringify(value.object([("error", value.string(words))]))
+// Why a call was not run: in the host's words as they are, or as an error of the loop's own.
+local fn refusal(s: State, key: String, otherwise: String) -> String = {
+  let words = text(s.notes, key)
+  if words == "" then json.stringify(value.object([("error", value.string(otherwise))])) else words
+}
 
 // The calls the loop can answer itself (a skill, a name that is no tool, arguments that
 // are not JSON, one over the limit), and those that are the host's to run.
@@ -115,19 +119,19 @@ local fn sorted(s0: State, calls: List[exchange.Call]) -> String = {
   for c in calls {
     list.push(order, c.id)
     let args = json.parse(c.arguments) ?? value.null()
-    if s.used >= s.max_calls then list.push(ready, answer_to(c.id, refusal(note(s, "too_many", "no more tool calls are allowed"))))
+    if s.used >= s.max_calls then list.push(ready, answer_to(c.id, refusal(s, "too_many", "no more tool calls are allowed")))
     else {
       s = { ...s, used: s.used + 1 }
-      if not is_object(args) then list.push(ready, answer_to(c.id, refusal(note(s, "bad_arguments", "the arguments were not a JSON object"))))
+      if not is_object(args) then list.push(ready, answer_to(c.id, refusal(s, "bad_arguments", "the arguments were not a JSON object")))
       else if c.name == SKILL_TOOL and not has_tool(s, SKILL_TOOL) then match list.find(s.skills, (k) => text(k, "name") == text(args, "name")) {
         some(k) => {
           if not list.contains(s.opened, text(k, "name")) then { s = { ...s, opened: s.opened + [text(k, "name")] } }
           list.push(ready, answer_to(c.id, text(k, "text")))
         },
-        none => list.push(ready, answer_to(c.id, refusal(note(s, "no_skill", "there is no such skill")))),
+        none => list.push(ready, answer_to(c.id, refusal(s, "no_skill", "there is no such skill"))),
       }
       else if has_tool(s, c.name) then list.push(host, value.object([("id", value.string(c.id)), ("name", value.string(c.name)), ("args", args)]))
-      else list.push(ready, answer_to(c.id, refusal(note(s, "no_tool", "there is no such tool"))))
+      else list.push(ready, answer_to(c.id, refusal(s, "no_tool", "there is no such tool")))
     }
   }
   // The order the model made them in, kept for the results; `waiting` holds what is ready.
@@ -142,7 +146,7 @@ local fn came_back(s0: State, e: Value) -> String = {
   let all = items(held, "ready") + items(e, "results")
   let said = list.map(texts(held, "order"), (id) => exchange.tool_message(id, match list.find(all, (r) => text(r, "id") == id) {
     some(r) => text(r, "text"),
-    none => refusal(note(s0, "not_run", "this call was not run")),
+    none => refusal(s0, "not_run", "this call was not run"),
   }))
   let s = { ...s0, waiting: [], messages: s0.messages + said, read: s0.read + list.fold(said, 0, (n, m) => n + string.len(text(m, "content"))) }
   if not circles.repeating(s.sigs) then asking(s)
@@ -213,6 +217,8 @@ test "calls that cannot be run are answered, in the order they were made" {
   let d = after(b, back("call_0_1", "found"))
   let said = list.map(list.drop(items(read_out(d), "messages"), 3), (m) => text(m, "tool_call_id") + ":" + string.take(text(m, "content"), 8))
   assert_eq(said, ["call_0_0:{\"error\"", "call_0_1:found", "call_0_2:{\"error\"", "call_0_3:{\"error\""])
+  let worded = after(first_start([("notes", value.object([("no_tool", value.string("無い"))]))]), calling([call_of("nope", "{}")]))
+  assert_eq(last_words(worded), "無い")
   // A call the host says nothing of is answered too.
   assert(string.contains(last_words(after(after(first_start([]), calling([call_of("find", "{}")])), ev("results", []))), "not run"))
 }
