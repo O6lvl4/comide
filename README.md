@@ -272,14 +272,15 @@ for (;;) {
 }
 ```
 
-`start` also takes `messages` (what was said before), `skills` (`[{ name, text }]`: the
-model is given their names and a tool to open one), `max_calls` (20), `max_chars` of
-results (200,000), and `notes`, the host's own wording for what the model is told at a
-limit (`last`, `looping`, `too_many`, `no_tool`, `no_skill`, `bad_arguments`, `not_run`,
-`skill_tool`). `skills` in what comes back are the ones opened so far. Past a limit, or when it keeps making
-the same calls after being told, the model is asked once more, without tools. `why` is
-`empty` or `bad_event`. Old results are shortened and repeated calls are
-noticed by the code the terminal uses.
+`start` also takes `messages` (what was said before; with no `user`, it ends in the
+question, which may then be in parts), `skills` (`[{ name, text }]`: the model is given
+their names and a tool to open one), `max_calls` (20), `max_steps` (model calls; no
+limit), `max_chars` of results (200,000), and `notes`, the host's own wording for what
+the model is told at a limit (`last`, `looping`, `too_many`, `no_tool`, `no_skill`,
+`bad_arguments`, `not_run`, `skill_tool`). `skills` in what comes back are the ones
+opened so far. Past a limit, or when it keeps making the same calls after being told,
+the model is asked once more, without tools. `why` is `empty` or `bad_event`. Old
+results are shortened and repeated calls are noticed by the code the terminal uses.
 
 The messages are in the OpenAI shape. Tools are sent as tool calls, as with
 `--loop tools`; the terminal's own loop, where the model answers in writing, is not here.
