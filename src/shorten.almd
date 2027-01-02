@@ -1,0 +1,84 @@
+// Keeping a long conversation affordable. Used by the terminal's loop (turn.almd) and by
+// the one other programs embed (embed.almd); it touches nothing outside its arguments.
+//
+// Every model call sends the whole conversation again, and in a long one most of it is
+// old tool output the model has already acted on. Past a size, the older results are cut
+// to their opening lines; the most recent stay whole, and the model is told it can run
+// the tool again. The requests and the answers are never cut.
+//
+// It cuts in one go, oldest first, well below the size that set it off, and then leaves
+// the conversation alone until it grows that far again. The provider reuses the start of
+// a request it has seen (cached input is a fifth of the price or less), and any change
+// ends the reuse from there on: cutting one more result every step, as this did at
+// first, rewrote the middle of the conversation on every call.
+
+import self.exchange
+
+let COMPACT_ABOVE_CHARS = 200000
+let COMPACT_DOWN_TO_CHARS = 120000
+let KEEP_RECENT_TOOL_RESULTS = 6
+let OLD_RESULT_CHARS = 400
+let SHORTENED = "\n[… an older result, shortened. Run the tool again if you need it whole.]"
+
+fn content_of(m: Value) -> String = value.get_string(m, "content") ?? ""
+fn is_tool(m: Value) -> Bool = (value.get_string(m, "role") ?? "") == "tool"
+
+fn compacted(messages: List[Value]) -> List[Value] = {
+  let size = list.fold(messages, 0, (acc, m) => acc + string.len(content_of(m)))
+  if size <= COMPACT_ABOVE_CHARS then messages
+  else {
+    let old = list.len(list.filter(messages, is_tool)) - KEEP_RECENT_TOOL_RESULTS
+    var out: List[Value] = []
+    var seen = 0
+    var over = size - COMPACT_DOWN_TO_CHARS
+    for m in messages {
+      if is_tool(m) then { seen = seen + 1 }
+      let short = if is_tool(m) and over > 0 and seen <= old then shortened(m) else none
+      match short {
+        some(s) => {
+          over = over - (string.len(content_of(m)) - string.len(content_of(s)))
+          list.push(out, s)
+        },
+        none => list.push(out, m),
+      }
+    }
+    out
+  }
+}
+
+// An old tool result cut to its opening, or none when it is short already.
+fn shortened(m: Value) -> Value? = {
+  let c = content_of(m)
+  if string.len(c) > OLD_RESULT_CHARS + string.len(SHORTENED) then some(exchange.tool_message(value.get_string(m, "tool_call_id") ?? "", string.take(c, OLD_RESULT_CHARS) + SHORTENED))
+  else none
+}
+
+test "a long conversation keeps its recent tool results whole and shortens the old" {
+  let big = string.repeat("x", 30000)
+  var ms = [exchange.message("system", "s"), exchange.message("user", "u")]
+  var i = 0
+  while i < 10 { ms = ms + [exchange.tool_message("c" + int.to_string(i), big)]; i = i + 1 }
+  let out = compacted(ms)
+  assert_eq(list.len(out), 12)
+  let sizes = list.map(list.filter(out, is_tool), (m) => string.len(content_of(m)))
+  assert(list.all(list.take(sizes, 4), (n) => n < 1000))
+  assert(list.all(list.drop(sizes, 4), (n) => n == 30000))
+  assert_eq(value.get_string(list.get(out, 2) ?? exchange.message("", ""), "tool_call_id"), some("c0"))
+  // A short conversation is sent as it is.
+  assert_eq(compacted([exchange.message("user", "hi")]), [exchange.message("user", "hi")])
+}
+
+test "old results are cut in one go, and not again until the conversation grows back" {
+  var ms = [exchange.message("system", "s"), exchange.message("user", "u")]
+  var i = 0
+  while i < 30 { list.push(ms, exchange.tool_message("c" + int.to_string(i), string.repeat("x", 10000))); i = i + 1 }
+  let size = (m: List[Value]) => list.fold(m, 0, (acc, x) => acc + string.len(content_of(x)))
+  let once = compacted(ms)
+  assert(size(once) <= COMPACT_DOWN_TO_CHARS)
+  assert(size(once) > COMPACT_DOWN_TO_CHARS - 10000)
+  assert_eq(list.drop(once, list.len(once) - KEEP_RECENT_TOOL_RESULTS), list.drop(ms, list.len(ms) - KEEP_RECENT_TOOL_RESULTS))
+  var grown = once
+  var j = 0
+  while j < 5 { list.push(grown, exchange.tool_message("d" + int.to_string(j), string.repeat("y", 10000))); j = j + 1 }
+  assert_eq(compacted(grown), grown)
+}

@@ -46,6 +46,7 @@ import self.reference
 import self.confined
 import self.waiting
 import self.watch
+import self.circles
 
 let MAX_TOKENS = 65536
 let CALL_MAX_MS = 930000
@@ -365,7 +366,7 @@ effect fn run_orders(opts: options.Options, setup: toolkit.Setup, sh0: shell.She
     if waiting.stopping(opts)! then { stopped = true }
     if stopped then list.push(parts, said.shown(o) + "\n[not run: an earlier command of this reply was not run]")
     else if o.tool != "" and string.trim(o.command) == "" then {
-      list.push(sigs, watch.signature(o.tool, o.args))
+      list.push(sigs, circles.signature(o.tool, o.args))
       if o.tool == "shell" then list.push(parts, said.shown(o) + "\n[there is no tool named shell here: a terminal command is {\"command\": \"...\"}]")
       else {
         let ran = turn.run_call(opts, setup, model.ToolCall { id: "", name: o.tool, arguments: o.args }, turn.Ran { results: [], allow: allow, spent: 0.0, work: work })!
@@ -411,7 +412,7 @@ effect fn run_orders(opts: options.Options, setup: toolkit.Setup, sh0: shell.She
         if command != "" then {
           let as_call = json.stringify(value.object([("command", value.string(o.command))]))
           work = watch.after(work, "shell", as_call, bad)
-          list.push(sigs, watch.signature("shell", as_call))
+          list.push(sigs, circles.signature("shell", as_call))
         }
       }
     }
@@ -565,7 +566,7 @@ effect fn turn(opts: options.Options, setup0: toolkit.Setup, s: options.Session,
                     // so a model that forgets the flag does not go round until the step limit.
                     answer(opts, w.analysis)!
                     done = true
-                  } else if watch.repeating(sigs) then {
+                  } else if circles.repeating(sigs) then {
                     if loop_warned then {
                       options.show(opts, "\n" + ui.note_line(u, "stopped: the same calls kept coming back; say how to continue"))!
                       list.push(messages, exchange.message("user", ran.seen))
@@ -573,7 +574,7 @@ effect fn turn(opts: options.Options, setup0: toolkit.Setup, s: options.Session,
                       done = true
                     } else {
                       options.show(opts, "\n" + ui.note_line(u, "the same calls three times over; comide asks the model to step back"))!
-                      list.push(messages, exchange.message("user", ran.seen + "\n\n" + watch.LOOP_NOTE))
+                      list.push(messages, exchange.message("user", ran.seen + "\n\n" + circles.LOOP_NOTE))
                       loop_warned = true
                       sigs = []
                     }

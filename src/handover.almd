@@ -1,6 +1,6 @@
 // When the conversation no longer fits: a hand-over note in its place.
 //
-// convo.compacted already cuts old tool output, and that is enough for most sessions. It
+// shorten.compacted already cuts old tool output, and that is enough for most sessions. It
 // never touches the requests and the answers, so a long enough session still outgrows the
 // model. Past a size, measured in the tokens the provider last counted, the whole
 // conversation after the system prompt is replaced by a note a model writes about it:

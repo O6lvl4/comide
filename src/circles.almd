@@ -1,0 +1,29 @@
+// A model going round in circles: the same calls, with the same arguments, over and over.
+// Used by the terminal's loops (turn.almd, penned.almd) and by the one other programs
+// embed (embed.almd).
+
+fn signature(name: String, arguments: String) -> String = name + " " + arguments
+
+// The last calls are one block of 1 to 4 calls, made three times over.
+fn repeating(sigs: List[String]) -> Bool = {
+  let n = list.len(sigs)
+  var found = false
+  for k in [1, 2, 3, 4] {
+    if not found and n >= 3 * k then {
+      let block = list.drop(sigs, n - k)
+      let before = list.take(list.drop(sigs, n - 2 * k), k)
+      let first = list.take(list.drop(sigs, n - 3 * k), k)
+      if block == before and block == first then { found = true }
+    }
+  }
+  found
+}
+
+let LOOP_NOTE = "You have now made the same call(s) three times with the same arguments, and the results will not change. Step back: say what you have learned and what is in the way, then take a different approach, or answer with what you have."
+
+test "the same calls three times over are a loop; twice is not" {
+  assert(repeating(["a", "b", "b", "b"]))
+  assert(not repeating(["a", "b", "b"]))
+  assert(repeating(["x", "a", "b", "a", "b", "a", "b"]))
+  assert(not repeating(["a", "b", "a", "b", "a", "c"]))
+}

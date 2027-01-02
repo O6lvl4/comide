@@ -34,6 +34,9 @@ say "== almide build"
 "$almide" build src/main.almd -o comide > "$tmp/build.out" 2>&1 || { bad "almide build"; tail -20 "$tmp/build.out"; say "$fails failed"; exit 1; }
 [ -x ./comide ] || { bad "no ./comide after the build"; say "$fails failed"; exit 1; }
 
+say "== the loop, embedded in another program"
+if ci/embed.sh "$almide" > "$tmp/embed.out" 2>&1; then tail -1 "$tmp/embed.out"; else bad "the loop runs in a JS host"; tail -20 "$tmp/embed.out"; fi
+
 say "== a task worked end to end, against a stand-in for the model"
 # Six replies written by hand (talk.almd, COMIDE_FAKE): a command that changes directory
 # and exports a variable; one that reads both back; one that outlasts its wait; a wait for

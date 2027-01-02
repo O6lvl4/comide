@@ -245,6 +245,44 @@ the token counts are the service's own. Pass over a `type` or a field you do not
 To keep the model's key away from comide, point it at a proxy of yours that adds the key:
 `--model NAME:MODEL`, with `NAME_BASE_URL` the proxy and `NAME_API_KEY` any word.
 
+## Inside another program
+
+`src/embed.almd` is the loop alone, for a program that has its own model and its own
+tools: a server, a Cloudflare Worker. It decides and does nothing else. It is given what
+has happened and says what to do next, so the host makes the model call, runs the tool,
+and is the one that knows who may see what and what it may cost.
+
+```sh
+ci/embed.sh    # build/comide-core.wasm, .js and .d.ts (needs Node to try it)
+```
+
+```js
+import module from './comide-core.wasm';
+import { init, next } from './comide-core.js';
+await init(module);
+
+let state = '';
+let event = { type: 'start', system, user, tools: [{ name, description, parameters }] };
+for (;;) {
+  const now = JSON.parse(next(state, JSON.stringify(event)));
+  state = now.state;
+  if (now.do === 'ask') event = { type: 'reply', ...(await callModel(now.messages, now.tools)) }; // content, reasoning, calls: [{ id, name, arguments }]
+  else if (now.do === 'call') event = { type: 'results', results: await runTools(now.calls) };      // [{ id, text }]
+  else return now;                                                                                  // answer: text, skills; stop: why
+}
+```
+
+`start` also takes `messages` (what was said before), `skills` (`[{ name, text }]`: the
+model is given their names and a tool to open one), `max_calls` (20), `max_chars` of
+results (200,000), and `notes`, the host's own wording for what the model is told at a
+limit (`last`, `looping`, `too_many`, `no_tool`, `no_skill`, `bad_arguments`, `not_run`,
+`skill_tool`). Past a limit the model is asked once more, without tools. `why` is
+`repeating`, `empty` or `bad_event`. Old results are shortened and repeated calls are
+noticed by the code the terminal uses.
+
+The messages are in the OpenAI shape. Tools are sent as tool calls, as with
+`--loop tools`; the terminal's own loop, where the model answers in writing, is not here.
+
 ## Plan mode
 
 `/plan` (or `--plan`) has comide look at the project and answer with a plan: what it
