@@ -12,6 +12,8 @@ import self.tools
 import self.toolkit
 import self.ui
 import self.watch
+import self.circles
+import self.shorten
 import self.convo
 import self.events
 import self.options
@@ -81,7 +83,7 @@ effect fn worked(opts: options.Options, setup: toolkit.Setup, s: options.Session
     // Not when there is next to nothing after the system prompt: then the size is the
     // system prompt's, and a note would be written before every call and shorten nothing.
     if t.last_in > too_long and list.len(t.messages) > 4 then { t = handed_over(opts, setup, t)! }
-    t = step(opts, setup, s, { ...t, messages: convo.compacted(t.messages) })!
+    t = step(opts, setup, s, { ...t, messages: shorten.compacted(t.messages) })!
     // The turn ended on an answer: a Stop hook may say the work is not finished, and its
     // reason goes to the model as the next thing said.
     if t.done and not t.interrupted and stop_rounds < STOP_ROUNDS and ended_on_answer(t.messages) then {
@@ -220,18 +222,18 @@ effect fn acted(opts: options.Options, setup: toolkit.Setup, t: Turn, h: waiting
   else if opts.live and string.trim(string.drop(r.content, h.printed)) != "" then println(convo.answer_lines(u, string.drop(r.content, h.printed), h.printed == 0))
   let ran = run_calls(opts, setup, calls, t.allow, t.work)!
   looping(opts, { ...t, messages: t.messages + ran.results, allow: ran.allow, cost: t.cost + ran.spent, work: ran.work, aim_asked: false,
-    sigs: t.sigs + list.map(calls, (c) => watch.signature(c.name, c.arguments)) })!
+    sigs: t.sigs + list.map(calls, (c) => circles.signature(c.name, c.arguments)) })!
 }
 
 // The same calls three times over: the model is told once, and stopped the second time.
 effect fn looping(opts: options.Options, t: Turn) -> Turn =
-  if not watch.repeating(t.sigs) then t
+  if not circles.repeating(t.sigs) then t
   else if t.loop_warned then {
     options.show(opts, "\n" + ui.note_line(opts.ui, "stopped: the same calls kept coming back; say how to continue"))!
     ended({ ...t, why: "repeating" })
   } else {
     options.show(opts, "\n" + ui.note_line(opts.ui, "the same calls three times over; comide asks the model to step back"))!
-    said({ ...t, loop_warned: true, sigs: ([]: List[String]) }, convo.message("user", watch.LOOP_NOTE))
+    said({ ...t, loop_warned: true, sigs: ([]: List[String]) }, convo.message("user", circles.LOOP_NOTE))
   }
 
 // ---- the tools, shown ------------------------------------------------------------------

@@ -1,0 +1,246 @@
+// comide inside another program: the loop, with the model and the tools left to the host.
+//
+// The terminal's comide calls the model, runs programs and asks a person. A server that
+// wants the same agent has its own model, its own tools and its own idea of who may see
+// what, and may have no process to start and no disk (Cloudflare Workers has neither). So
+// here the loop only decides. `next` takes the state it returned last time and what has
+// happened since, and says what to do now. It reads nothing and starts nothing, which is
+// why it builds for a JS host (ci/embed.sh) and can be replayed from what it was given.
+//
+//   next("", {"type": "start", ...})      -> {"state": "...", "do": "ask", "messages", "tools", "skills"}
+//   next(state, {"type": "reply", ...})   -> {"state", "do": "call", "calls": [{id, name, args}]}
+//   next(state, {"type": "results", ...}) -> {"state", "do": "ask", ...}
+//   next(state, {"type": "reply", ...})   -> {"state", "do": "answer", "text", "skills"}
+//
+// Anything may also come back as {"do": "stop", "why": "empty" | "bad_event"}.
+// The host holds the state as the text it is, and passes over a field it does not know.
+//
+// What the model is told when a limit is reached or a call cannot be run is the host's to
+// word (`notes`), since the model may be speaking to people in another language.
+
+import json
+import self.exchange
+import self.shorten
+import self.circles
+
+let MAX_CALLS = 20
+let MAX_CHARS = 200000
+
+local fn text(v: Value, key: String) -> String = value.get_string(v, key) ?? ""
+local fn items(v: Value, key: String) -> List[Value] = value.get_array(v, key) ?? []
+local fn whole(v: Value, key: String, otherwise: Int) -> Int = value.get_int(v, key) ?? otherwise
+local fn inside(v: Value, key: String) -> Value = value.get(v, key) ?? value.object([])
+
+// The state, read from its text and written back to it. `used` are the calls made and
+// `read` the characters their results came to; `opened` are the skills the model read.
+type State = { messages: List[Value], tools: List[Value], skills: List[Value], notes: Value, max_calls: Int, max_chars: Int,
+  used: Int, read: Int, steps: Int, last: Bool, warned: Bool, stuck: Bool, sigs: List[String], opened: List[String], waiting: List[Value] }
+
+local fn names(xs: List[String]) -> Value = value.array(list.map(xs, (x) => value.string(x)))
+local fn texts(v: Value, key: String) -> List[String] = list.filter_map(items(v, key), (x) => result.to_option(value.as_string(x)))
+
+local fn packed(s: State) -> String = json.stringify(value.object([
+  ("messages", value.array(s.messages)), ("tools", value.array(s.tools)), ("skills", value.array(s.skills)), ("notes", s.notes),
+  ("max_calls", value.int(s.max_calls)), ("max_chars", value.int(s.max_chars)), ("used", value.int(s.used)), ("read", value.int(s.read)),
+  ("steps", value.int(s.steps)), ("last", value.bool(s.last)), ("warned", value.bool(s.warned)), ("stuck", value.bool(s.stuck)), ("sigs", names(s.sigs)),
+  ("opened", names(s.opened)), ("waiting", value.array(s.waiting))]))
+
+local fn unpacked(v: Value) -> State = State {
+  messages: items(v, "messages"), tools: items(v, "tools"), skills: items(v, "skills"), notes: inside(v, "notes"),
+  max_calls: whole(v, "max_calls", MAX_CALLS), max_chars: whole(v, "max_chars", MAX_CHARS), used: whole(v, "used", 0), read: whole(v, "read", 0),
+  steps: whole(v, "steps", 0), last: value.get_bool(v, "last") ?? false, warned: value.get_bool(v, "warned") ?? false, stuck: value.get_bool(v, "stuck") ?? false,
+  sigs: texts(v, "sigs"), opened: texts(v, "opened"), waiting: items(v, "waiting") }
+
+local fn note(s: State, key: String, otherwise: String) -> String = { let n = text(s.notes, key); if n == "" then otherwise else n }
+
+local fn doing(s: State, what: String, more: List[(String, Value)]) -> String =
+  json.stringify(value.object([("state", value.string(packed(s))), ("do", value.string(what))] + more))
+
+local fn stopped(s: State, why: String) -> String = doing(s, "stop", [("why", value.string(why))])
+
+// ---- the tools the model is sent ---------------------------------------------------------
+
+// Skills cost a line each until one is opened, as in the terminal (skills.almd): the host
+// lists them by name in its system prompt or leaves that to the tool's own description.
+let SKILL_TOOL = "read_skill"
+
+local fn function_tool(name: String, about: String, parameters: Value) -> Value = value.object([("type", value.string("function")),
+  ("function", value.object([("name", value.string(name)), ("description", value.string(about)), ("parameters", parameters)]))])
+
+local fn offered(s: State) -> List[Value] =
+  if s.last then []
+  else list.map(s.tools, (t) => function_tool(text(t, "name"), text(t, "description"), inside(t, "parameters")))
+    + (if list.is_empty(s.skills) then [] else [function_tool(SKILL_TOOL, note(s, "skill_tool", "Read how a skill is done, before doing it."),
+        value.object([("type", value.string("object")), ("properties", value.object([("name", value.object([("type", value.string("string")),
+          ("enum", names(list.map(s.skills, (k) => text(k, "name"))))]))])), ("required", names(["name"])), ("additionalProperties", value.bool(false))]))])
+
+// Ask the model. Past a limit, or still going round in circles after being told, it is asked once more, with no tools, to answer from what it has.
+local fn asking(s0: State) -> String = {
+  let over = s0.stuck or s0.used >= s0.max_calls or s0.read >= s0.max_chars
+  let s1 = if over and not s0.last then { ...s0, last: true, messages: s0.messages + [exchange.message("user", note(s0, "last",
+    "(No more tools from here. Answer from what you have found so far, and say what is missing.)"))] } else s0
+  let s = { ...s1, messages: shorten.compacted(s1.messages) }
+  doing(s, "ask", [("messages", value.array(s.messages)), ("tools", value.array(offered(s))), ("skills", names(s.opened))])
+}
+
+// ---- what has happened -------------------------------------------------------------------
+
+local fn started(e: Value) -> String = asking({ ...unpacked(e), used: 0, read: 0, steps: 0, last: false, warned: false, stuck: false, sigs: [], opened: [], waiting: [],
+  messages: [exchange.message("system", text(e, "system"))] + items(e, "messages") + [exchange.message("user", text(e, "user"))] })
+
+local fn replied(s0: State, e: Value) -> String = {
+  let calls = if s0.last then [] else exchange.with_ids(list.map(items(e, "calls"), (c) => exchange.Call { id: text(c, "id"), name: text(c, "name"), arguments: text(c, "arguments") }), s0.steps)
+  let r = exchange.Reply { content: text(e, "content"), reasoning: text(e, "reasoning"), calls: calls, finish: "", usd: 0.0, input: 0, cached: 0, output: 0 }
+  let s = { ...s0, steps: s0.steps + 1, messages: s0.messages + [exchange.assistant_message(r, calls)] }
+  if list.is_empty(calls) then {
+    let words = string.trim(r.content)
+    if words == "" then stopped(s, "empty") else doing(s, "answer", [("text", value.string(words)), ("skills", names(s.opened))])
+  } else sorted({ ...s, sigs: s.sigs + list.map(calls, (c) => circles.signature(c.name, c.arguments)) }, calls)
+}
+
+local fn is_object(v: Value) -> Bool = match value.as_object(v) { ok(_) => true, err(_) => false }
+
+local fn has_tool(s: State, name: String) -> Bool = list.any(s.tools, (t) => text(t, "name") == name)
+
+local fn answer_to(id: String, words: String) -> Value = value.object([("id", value.string(id)), ("text", value.string(words))])
+local fn refusal(words: String) -> String = json.stringify(value.object([("error", value.string(words))]))
+
+// The calls the loop can answer itself (a skill, a name that is no tool, arguments that
+// are not JSON, one over the limit), and those that are the host's to run.
+local fn sorted(s0: State, calls: List[exchange.Call]) -> String = {
+  var s = s0
+  var ready: List[Value] = []
+  var host: List[Value] = []
+  var order: List[String] = []
+  for c in calls {
+    list.push(order, c.id)
+    let args = json.parse(c.arguments) ?? value.null()
+    if s.used >= s.max_calls then list.push(ready, answer_to(c.id, refusal(note(s, "too_many", "no more tool calls are allowed"))))
+    else {
+      s = { ...s, used: s.used + 1 }
+      if not is_object(args) then list.push(ready, answer_to(c.id, refusal(note(s, "bad_arguments", "the arguments were not a JSON object"))))
+      else if c.name == SKILL_TOOL and not has_tool(s, SKILL_TOOL) then match list.find(s.skills, (k) => text(k, "name") == text(args, "name")) {
+        some(k) => {
+          if not list.contains(s.opened, text(k, "name")) then { s = { ...s, opened: s.opened + [text(k, "name")] } }
+          list.push(ready, answer_to(c.id, text(k, "text")))
+        },
+        none => list.push(ready, answer_to(c.id, refusal(note(s, "no_skill", "there is no such skill")))),
+      }
+      else if has_tool(s, c.name) then list.push(host, value.object([("id", value.string(c.id)), ("name", value.string(c.name)), ("args", args)]))
+      else list.push(ready, answer_to(c.id, refusal(note(s, "no_tool", "there is no such tool"))))
+    }
+  }
+  // The order the model made them in, kept for the results; `waiting` holds what is ready.
+  let held = { ...s, waiting: [value.object([("order", names(order)), ("ready", value.array(ready))])] }
+  if list.is_empty(host) then came_back(held, value.object([])) else doing(held, "call", [("calls", value.array(host)), ("skills", names(s.opened))])
+}
+
+// Every call is answered, in order, or the provider refuses the next request: one the host
+// left out is answered as not run.
+local fn came_back(s0: State, e: Value) -> String = {
+  let held = list.first(s0.waiting) ?? value.object([])
+  let all = items(held, "ready") + items(e, "results")
+  let said = list.map(texts(held, "order"), (id) => exchange.tool_message(id, match list.find(all, (r) => text(r, "id") == id) {
+    some(r) => text(r, "text"),
+    none => refusal(note(s0, "not_run", "this call was not run")),
+  }))
+  let s = { ...s0, waiting: [], messages: s0.messages + said, read: s0.read + list.fold(said, 0, (n, m) => n + string.len(text(m, "content"))) }
+  if not circles.repeating(s.sigs) then asking(s)
+  else if s.warned then asking({ ...s, stuck: true })
+  else asking({ ...s, warned: true, sigs: [], messages: s.messages + [exchange.message("user", note(s, "looping", circles.LOOP_NOTE))] })
+}
+
+// The one door. A text that cannot be read is an answer too, not a crash in the host.
+pub fn next(state: String, event: String) -> String = match json.parse(event) {
+  err(_) => stopped(unpacked(value.object([])), "bad_event"),
+  ok(e) => {
+    let s = unpacked(json.parse(if state == "" then "{}" else state) ?? value.object([]))
+    match text(e, "type") {
+      "start" => started(e),
+      "reply" => replied(s, e),
+      "results" => came_back(s, e),
+      _ => stopped(s, "bad_event"),
+    }
+  },
+}
+
+fn main() -> Unit = {}
+
+// ---- checked ------------------------------------------------------------------------------
+
+local fn ev(kind: String, more: List[(String, Value)]) -> String = json.stringify(value.object([("type", value.string(kind))] + more))
+local fn call_of(name: String, args: String) -> Value = value.object([("id", value.string("")), ("name", value.string(name)), ("arguments", value.string(args))])
+local fn calling(cs: List[Value]) -> String = ev("reply", [("content", value.string("")), ("calls", value.array(cs))])
+local fn saying(words: String) -> String = ev("reply", [("content", value.string(words))])
+local fn back(id: String, words: String) -> String = ev("results", [("results", value.array([answer_to(id, words)]))])
+local fn read_out(out: String) -> Value = json.parse(out) ?? value.null()
+local fn after(out: String, event: String) -> String = next(text(read_out(out), "state"), event)
+local fn first_start(more: List[(String, Value)]) -> String = next("", ev("start", [("system", value.string("S")), ("user", value.string("Q")),
+  ("tools", value.array([value.object([("name", value.string("find")), ("description", value.string("d")), ("parameters", value.object([("type", value.string("object"))]))])])),
+  ("skills", value.array([value.object([("name", value.string("weekly")), ("text", value.string("HOW"))])]))] + more))
+local fn roles(out: String) -> String = list.join(list.map(items(read_out(out), "messages"), (m) => text(m, "role")), " ")
+local fn last_words(out: String) -> String = text(list.last(items(read_out(out), "messages")) ?? value.null(), "content")
+
+test "a question is asked, a tool is the host's to run, and the answer ends it" {
+  let a = first_start([])
+  assert_eq(text(read_out(a), "do"), "ask")
+  assert_eq(roles(a), "system user")
+  assert_eq(list.len(items(read_out(a), "tools")), 2)
+  let b = after(a, calling([call_of("find", "{\"q\": \"x\"}")]))
+  assert_eq(text(read_out(b), "do"), "call")
+  let c = list.first(items(read_out(b), "calls")) ?? value.null()
+  assert_eq(text(c, "name") + " " + text(inside(c, "args"), "q"), "find x")
+  let d = after(b, back(text(c, "id"), "found"))
+  assert_eq(roles(d), "system user assistant tool")
+  assert_eq(last_words(d), "found")
+  let e = after(d, saying(" It is x. "))
+  assert_eq(text(read_out(e), "do") + text(read_out(e), "text"), "answerIt is x.")
+}
+
+test "a skill is opened by the loop, once asked for, and named in the answer" {
+  let a = first_start([])
+  assert(not string.contains(json.stringify(value.array(items(read_out(a), "messages") + items(read_out(a), "tools"))), "HOW"))
+  let b = after(a, calling([call_of("read_skill", "{\"name\": \"weekly\"}")]))
+  assert_eq(text(read_out(b), "do"), "ask")
+  assert_eq(last_words(b), "HOW")
+  assert_eq(texts(read_out(b), "skills"), ["weekly"])
+  assert_eq(texts(read_out(after(b, saying("ok"))), "skills"), ["weekly"])
+}
+
+test "calls that cannot be run are answered, in the order they were made" {
+  let b = after(first_start([]), calling([call_of("nope", "{}"), call_of("find", "{}"), call_of("find", "{oops"), call_of("find", "[1]")]))
+  assert_eq(list.len(items(read_out(b), "calls")), 1)
+  let d = after(b, back("call_0_1", "found"))
+  let said = list.map(list.drop(items(read_out(d), "messages"), 3), (m) => text(m, "tool_call_id") + ":" + string.take(text(m, "content"), 8))
+  assert_eq(said, ["call_0_0:{\"error\"", "call_0_1:found", "call_0_2:{\"error\"", "call_0_3:{\"error\""])
+  // A call the host says nothing of is answered too.
+  assert(string.contains(last_words(after(after(first_start([]), calling([call_of("find", "{}")])), ev("results", []))), "not run"))
+}
+
+test "past a limit it is asked once more, without tools, in the host's words" {
+  let limits = [("max_calls", value.int(1)), ("notes", value.object([("last", value.string("おわり"))]))]
+  let b = after(first_start(limits), calling([call_of("find", "{}"), call_of("find", "{\"q\": 2}")]))
+  let d = after(b, back("call_0_0", "x"))
+  assert_eq(last_words(d), "おわり")
+  assert(list.is_empty(items(read_out(d), "tools")))
+  // A call made all the same is not run.
+  assert_eq(text(read_out(after(d, calling([call_of("find", "{}")]))), "why"), "empty")
+  let long = after(after(first_start([("max_chars", value.int(3))]), calling([call_of("find", "{}")])), back("call_0_0", "long"))
+  assert(list.is_empty(items(read_out(long), "tools")))
+}
+
+test "going round in circles is said once, then it must answer" {
+  var out = first_start([])
+  var i = 0
+  while i < 3 { out = after(after(out, calling([call_of("find", "{}")])), back("call_" + int.to_string(i) + "_0", "same")); i = i + 1 }
+  assert_eq(last_words(out), circles.LOOP_NOTE)
+  while i < 6 { out = after(after(out, calling([call_of("find", "{}")])), back("call_" + int.to_string(i) + "_0", "same")); i = i + 1 }
+  assert_eq(text(read_out(out), "do"), "ask")
+  assert(list.is_empty(items(read_out(out), "tools")))
+}
+
+test "what was reasoned goes back, and a text that cannot be read stops and says so" {
+  let b = after(first_start([]), ev("reply", [("reasoning", value.string("R")), ("calls", value.array([call_of("find", "{}")]))]))
+  assert(string.contains(text(read_out(b), "state"), "reasoning_content"))
+  for x in ["", "{", "{}", "[]", "{\"type\":\"other\"}"] { assert_eq(text(read_out(next("", x)), "why"), "bad_event") }
+}
