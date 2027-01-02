@@ -910,6 +910,7 @@ else
   has "a host not named cannot be reached" "^net=6$" "$tmp/probe.out"
   has "the model's own address cannot be reached from the terminal" "^model=7$" "$tmp/probe.out"
   has "the workspace can be written and read" "^inside=0$" "$tmp/probe.out"
+  has "python and git run there" "^tools=0$" "$tmp/probe.out"
   has "the directory and the variables last from call to call" "^kept=0$" "$tmp/probe.out"
   has "a command that outlasts its wait is waited for again" "^waited=True$" "$tmp/probe.out"
   has "nothing is left running when the run ends" "^left-running=False$" "$tmp/probe.out"

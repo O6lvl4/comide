@@ -74,7 +74,15 @@ if [ -z "${TOOLS+set}" ]; then
   # The user's own toolchains too, where a version manager keeps them under the home
   # directory, and git's settings: the first real run found python3 only as Xcode's stub.
   # None of these holds a key (~/.cargo, with its credentials file, is left out).
-  for d in "$xcode" /Library/Developer/CommandLineTools /nix /opt/homebrew /usr/local "$HOME/.local/bin" "$HOME/.local/share/qusp" "$HOME/.rustup" "$HOME/.config/git"; do
+  # Linked into a repository of dotfiles, git's settings are in another directory: that one
+  # too, when it is itself named git (so that no more than git's settings is opened).
+  git_dirs=""
+  for f in config ignore attributes; do
+    [ -L "$HOME/.config/git/$f" ] || continue
+    d=$(dirname "$(readlink -f "$HOME/.config/git/$f")")
+    case $d in */git) git_dirs="$git_dirs $d" ;; esac
+  done
+  for d in "$xcode" /Library/Developer/CommandLineTools /nix /opt/homebrew /usr/local "$HOME/.local/bin" "$HOME/.local/share/qusp" "$HOME/.rustup" "$HOME/.config/git" $git_dirs; do
     [ -n "$d" ] && [ -d "$d" ] || continue
     case " $TOOLS " in *" $d "*) ;; *) TOOLS="$TOOLS $d" ;; esac
   done
